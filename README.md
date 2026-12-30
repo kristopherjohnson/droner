@@ -1,6 +1,6 @@
 # Droner
 
-An ambient bowed-cello drone synthesizer for iPhone, iPad, and Apple Silicon Macs ("Designed for iPad"), built with SwiftUI, `AVAudioEngine`, and real-time Swift DSP.
+An ambient bowed-cello drone synthesizer for iPhone, iPad, Apple Silicon Macs ("Designed for iPad"), and Android, built with native SwiftUI/`AVAudioEngine` (Apple) and Jetpack Compose/`AudioTrack` (Android) using custom real-time DSP.
 
 ## Controls & Features
 
@@ -11,7 +11,7 @@ An ambient bowed-cello drone synthesizer for iPhone, iPad, and Apple Silicon Mac
 - **Low-Pass Filter**: 24 dB/octave cascaded low-pass filter (`80 Hz` – `12 kHz`, logarithmic) to tame higher harmonics.
 - **Reverb Level**: Stereo cathedral reverb wet/dry mix (`0%` – `100%`).
 - **Chorus Level & Speed**: Quadrature stereo modulated delay-line chorus (`0%` – `100%` mix, `0.05` – `3.00 Hz` modulation rate).
-- **Background Audio**: Continues playing when switching apps or locking the screen (`.playback` audio session with `mixWithOthers` and `UIBackgroundModes: audio`).
+- **Background Audio**: Continues playing when switching apps or locking the screen (`AVAudioSession` `.playback` + `UIBackgroundModes: audio` on iOS; `mediaPlayback` foreground service on Android).
 - **State Persistence**: Automatically saves all control settings and restores them on relaunch.
 - **Adaptive Layout**: Single-column layout on iPhone and two-column studio console layout on iPad and landscape displays.
 
@@ -27,19 +27,34 @@ The synthesizer runs lock-free and allocation-free on CoreAudio's real-time IO t
 
 ## Requirements
 
+### iOS / iPadOS / macOS (`droner-ios/`)
 - iOS / iPadOS 18.0 or later (or Apple Silicon macOS)
 - Xcode 16+ / Swift 6
 - Zero third-party dependencies
 
+### Android (`droner-android/`)
+- Android 8.0 (API 26) or later (targets API 35)
+- Android Studio 2024.1+ / JDK 17 / Kotlin 2.0 / Jetpack Compose (Material 3)
+
 ## Building & Testing
 
-Open `Droner.xcodeproj` in Xcode and run the `Droner` scheme, or run the Swift Testing suite from the command line:
+### iOS / iPadOS
+
+Open `droner-ios/Droner.xcodeproj` in Xcode and run the `Droner` scheme, or run the Swift Testing suite from the command line:
 
 ```bash
 xcodebuild test \
-  -project Droner.xcodeproj \
+  -project droner-ios/Droner.xcodeproj \
   -scheme Droner \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest'
+```
+
+### Android
+
+Open `droner-android/` in Android Studio and run the `app` configuration, or from `droner-android/` run:
+
+```bash
+./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
 ## License

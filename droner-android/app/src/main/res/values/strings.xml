@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Droner</string>
+    <string name="notification_channel_name">Drone Playback</string>
+    <string name="notification_channel_description">Keeps the ambient cello drone playing in the background.</string>
+    <string name="notification_action_stop">Stop</string>
+</resources>
