@@ -1,128 +1,76 @@
 # AGENTS.md — Droner
 
-Droner is a universal iPhone/iPad (and macOS "Designed for iPad") SwiftUI app that synthesizes a warm, ambient bowed-cello drone in real time using `AVAudioEngine` and custom Swift DSP.
+Droner is an ambient bowed-cello drone synthesizer with two native apps sharing identical features, UI layout, DSP design, and app identifier (`net.kristopherjohnson.droner`):
 
-## Project Overview
+- `droner-ios/` — SwiftUI + `AVAudioEngine` (iPhone, iPad, macOS "Designed for iPad")
+- `droner-android/` — Jetpack Compose + `AudioTrack` (Android phones and tablets)
 
-- **Bundle ID**: `net.kristopherjohnson.droner` (tests: `net.kristopherjohnson.droner.tests`)
-- **Deployment Target**: iOS 18.0 (`TARGETED_DEVICE_FAMILY = "1,2"`)
-- **Language**: Swift 6.0 (strict concurrency enabled)
-- **Frameworks**: SwiftUI, AVFoundation (`AVAudioEngine`, `AVAudioSourceNode`, `AVAudioUnitReverb`, `AVAudioSession`), `Observation`, `Synchronization`, Swift Testing (`Testing`)
-- **Dependencies**: None (zero third-party packages)
+## Shared Design & Parity Invariants
 
-## Directory Structure
+Keep both platforms in feature and sound parity when making changes:
 
-```
-droner-ios/
-  Droner.xcodeproj/               # Hand-maintained Xcode project + shared Droner scheme
-  Droner/
-    DronerApp.swift               # @main entry point, scenePhase save hook, removes File > New Window
-    Info.plist                    # UIBackgroundModes (audio), UIApplicationSupportsMultipleScenes = false, UILaunchScreen
-    Assets.xcassets/              # AppIcon, AccentColor, LaunchBackground
-    Models/
-      MusicalPitch.swift          # NoteName (C..B), MusicalPitch (MIDI octaves 0...5, C4 = MIDI 60, A4 = 440 Hz)
-      DroneState.swift            # Codable DroneState snapshot + DroneStateStore (UserDefaults)
-    Audio/
-      AtomicParameters.swift      # Lock-free Synchronization.Atomic bridge (UI -> CoreAudio IO thread) + log mappings
-      BiquadFilter.swift          # Zero-allocation DF2T BiquadFilter + 24 dB/oct CascadedLowPassFilter
-      StereoChorus.swift          # Pre-allocated quadrature dual-voice stereo modulated delay-line chorus
-      CelloDroneDSP.swift         # Pure DSP synth: 3-osc PolyBLEP saw + sub sine + rosin noise + cello body formants + LPF + chorus + 2.5s fade envelope
-      DroneAudioEngine.swift      # @MainActor @Observable controller managing AVAudioEngine, AVAudioSession, persistence, notifications
-    Views/
-      ContentView.swift           # Adaptive layout (compact 1-col iPhone / regular 2-col iPad & landscape)
-      TransportControlsView.swift # Start / Stop buttons + live fade envelope progress bar
-      PitchControlView.swift      # 12-note chromatic grid + MIDI octave (0–5) selector + MIDI/Hz readout
-      ParameterSliderRow.swift    # Shared dark studio theme (DronerTheme) + slider row
-  DronerTests/
-    MusicalPitchTests.swift       # MIDI note numbers, equal-temperament frequencies, log mapping round-trips
-    CelloDroneDSPTests.swift      # Silence, 2.5s fade-in/out, LPF attenuation, stereo chorus width, stability across octaves, off-main-thread AVAudioSourceNode render
-    DroneStatePersistenceTests.swift # UserDefaults round-trip, bounds clamping, DroneAudioEngine relaunch restore, Info.plist background audio check
-droner-android/                   # Standalone Android Jetpack Compose / AudioTrack port (see section below)
-```
+- **Controls (7 persisted)**: `note` (`C`..`B`), `octave` (`0...5`, MIDI convention `C4 = 60`, `A4 = 440 Hz`, default `C2 = 65.41 Hz`), `volume` (`0..1`, `v^2` curve), `lowPassNormalized` (`80 Hz – 12 kHz` log), `reverbLevel` (`0..1`), `chorusLevel` (`0..1`), `chorusSpeedNormalized` (`0.05 – 3.00 Hz` log).
+- **Signal chain**: 3 detuned PolyBLEP sawtooth oscillators (subtle ~4.9 Hz vibrato + slow drift) + fundamental sine warmth + bandpass rosin noise (1450 Hz) → cello wooden body formant bank (98 Hz A0, 195 Hz B1, 480 Hz throat, 1180 Hz bridge, 3600 Hz wood LPF, 14 Hz DC blocker) → user 24 dB/oct `CascadedLowPassFilter` → quadrature dual-voice `StereoChorus` → 2.5s squared-cosine fade envelope + `v^2` volume → stereo cathedral reverb (3.5s tail after Stop) + `tanh` soft limiter.
+- **Real-time audio safety**: Never allocate memory, acquire locks, or touch UI/main-thread APIs inside the audio render loop (`CelloDroneDSP`, `StereoChorus`, `StereoReverb`, `BiquadFilter`). Pass parameters from UI to audio exclusively via lock-free atomics (`AtomicDroneParameters`) and smooth per-sample to prevent zipper noise.
+- **State persistence**: Debounce saves (~150 ms) during slider drags, flush immediately on backgrounding/termination, clamp restored values to valid bounds, and always launch in the stopped state.
+- **UI**: Dark obsidian/cello-amber palette, single-column on phones, two-column console on tablets/wide screens (`horizontalSizeClass == .regular` on iOS; `maxWidth >= 700.dp` on Android).
 
-## Build & Test Commands
+---
 
-Validate `project.pbxproj` and `Info.plist` after any manual edits:
+## iOS / iPadOS (`droner-ios/`)
+
+- **Stack**: Swift 6.0 (strict concurrency), iOS 18.0 (`TARGETED_DEVICE_FAMILY = "1,2"`), SwiftUI, AVFoundation, `Observation`, `Synchronization`, Swift Testing (`Testing`). Zero third-party dependencies.
+- **Key paths**: `Droner.xcodeproj/`, `Droner/Models/`, `Droner/Audio/`, `Droner/Views/`, `DronerTests/`.
+
+### Build & Test
 
 ```bash
 plutil -lint droner-ios/Droner.xcodeproj/project.pbxproj droner-ios/Droner/Info.plist
-```
 
-Build and run the full Swift Testing suite on the iOS Simulator:
-
-```bash
 xcodebuild test \
   -project droner-ios/Droner.xcodeproj \
   -scheme Droner \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest'
 ```
 
-If `iPhone 18 Pro` is unavailable, list available simulators with `xcrun simctl list devices available` and pick any available iOS 18+ device with `,OS=latest`.
+If `iPhone 18 Pro` is unavailable, run `xcrun simctl list devices available` and pick any iOS 18+ device with `,OS=latest`. `xcodebuild` and `xcrun simctl` require access outside restricted sandboxes (`DerivedData`, CoreSimulator XPC, and nested `sandbox-exec` for `@Observable`/`@Test` macros).
 
-Build for a generic iOS Simulator without running tests:
+### Critical Invariants
+
+- **Swift 6 `AVAudioSourceNode` isolation trap**: `DroneAudioEngine` is `@MainActor`, while `AVAudioSourceNode.init(format:renderBlock:)` takes an unannotated Obj-C block. Always construct it inside `nonisolated static func makeSourceNode(...)` in `DroneAudioEngine.swift` — constructing it directly in a `@MainActor` method causes `_dispatch_assert_queue_fail` on `com.apple.audio.IOThread.client`. `CelloDroneDSPTests.sourceNodeRendersSafelyOffMainThread()` guards against this.
+- **`@Observable` + `nonisolated(unsafe)`**: Mark internal non-UI stored properties on `DroneAudioEngine` with `@ObservationIgnored` so `@Observable` does not wrap them into computed properties and emit compiler warnings on `nonisolated(unsafe)` cleanup handles.
+- **Audio session & background**: `Info.plist` sets `UIBackgroundModes = ["audio"]` and `UIApplicationSupportsMultipleScenes = false` (`INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO` in `project.pbxproj` so Xcode doesn't overwrite it). `DronerApp` also removes File > New Window via `CommandGroup(replacing: .newItem) {}`. Activate/deactivate `AVAudioSession` (`.playback` + `.mixWithOthers`) off the main thread (`Task.detached`). Keep engine running 2.5s fade + 3.5s reverb tail after `stop()` before pausing and deactivating. Handle `interruptionNotification`, `mediaServicesWereResetNotification`, and `.AVAudioEngineConfigurationChange`.
+- **Persistence**: `DroneStateStore` uses `UserDefaults` (`net.kristopherjohnson.droner.savedState.v1`); flush via `saveState()` on `scenePhase` `.inactive`/`.background` and `willTerminateNotification`. Because `didSet` does not fire in `init`, call `syncAllParameters()` explicitly after restoring. Inject `UserDefaults(suiteName:)` in tests.
+- **Editing `project.pbxproj`**: Hand-maintained (no XcodeGen/SPM). When adding a `.swift` file, add matching `PBXFileReference` (`F1...`/`F2...`), `PBXBuildFile` (`B1...`/`B2...`), `PBXGroup` child, and `PBXSourcesBuildPhase` entry, then run `plutil -lint`.
+
+---
+
+## Android (`droner-android/`)
+
+- **Stack**: Kotlin 2.0.21, Java 17, AGP 8.6.1, Gradle 8.9, `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`, Jetpack Compose (Material 3), Coroutines, JUnit 4.
+- **Key paths**: `app/src/main/java/net/kristopherjohnson/droner/{model,audio,ui}/`, `app/src/test/java/net/kristopherjohnson/droner/`.
+
+### Build & Test
+
+With Android SDK configured (or from Android Studio 2024.1+):
 
 ```bash
-xcodebuild build \
-  -project droner-ios/Droner.xcodeproj \
-  -scheme Droner \
-  -destination 'generic/platform=iOS Simulator'
+cd droner-android
+./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-> **Note for sandboxed environments**: `xcodebuild` requires access to `~/Library/Developer/Xcode/DerivedData`, CoreSimulator XPC services, and nested `sandbox-exec` for Swift macros (`@Observable`, `@Test`, `#expect`). Run `xcodebuild` and `xcrun simctl` outside restricted command sandboxes.
+If deploying to a specific device, set `ANDROID_SERIAL=<serial>` (never pass `-s` to Gradle). Verify XML resources with:
 
-## Architecture & Critical Invariants
+```bash
+xmllint --noout droner-android/app/src/main/AndroidManifest.xml droner-android/app/src/main/res/*/*.xml
+```
 
-### 1. Real-Time Audio Safety (CoreAudio IO Thread)
-- `CelloDroneDSP.render(...)`, `StereoChorus.process(...)`, and `BiquadFilter.process(...)` execute on `com.apple.audio.IOThread.client`.
-- **Never** allocate memory, acquire locks (`NSLock`, `DispatchQueue.sync`), call Objective-C/SwiftUI APIs, or hop to `@MainActor` inside the render path.
-- All UI-to-DSP parameter updates pass through `AtomicDroneParameters` (`Synchronization.Atomic<UInt32>` / `Atomic<Bool>`).
-- `StereoChorus` pre-allocates its delay ring buffer once in `init(sampleRate:)` and frees it in `deinit`.
-- All parameters (pitch, volume, cutoff, chorus level/speed) are smoothed per-sample to prevent zipper noise and clicks.
+If an Android SDK is unavailable locally, the pure-Kotlin DSP and pitch unit tests (`MusicalPitchTest`, `CelloDroneDSPTest`) can still be compiled and run directly with `kotlinc` + `junit4.jar` on JDK 17.
 
-### 2. Swift 6 Concurrency Trap with `AVAudioSourceNode`
-- `DroneAudioEngine` is `@MainActor`, while `AVAudioSourceNode.init(format:renderBlock:)` takes an unannotated Objective-C block.
-- **Do not** construct `AVAudioSourceNode` with a trailing closure directly inside a `@MainActor` method — Swift 6 infers `@MainActor` isolation on the closure and inserts `_swift_task_checkIsolatedSwift` / `dispatch_assert_queue_fail`, crashing immediately on CoreAudio's IO thread when playback starts.
-- Keep `AVAudioSourceNode` construction inside `nonisolated static func makeSourceNode(...)` in `DroneAudioEngine.swift`.
-- `CelloDroneDSPTests.sourceNodeRendersSafelyOffMainThread()` guards against regressions by rendering `makeSourceNode` offline from a detached background thread.
+### Critical Invariants
 
-### 3. Audio Session & Background Playback
-- `Info.plist` declares `UIBackgroundModes = ["audio"]` and `UIApplicationSupportsMultipleScenes = false` (`INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO` in `project.pbxproj` so Xcode does not overwrite the scene manifest).
-- `AVAudioSession` is configured with `.playback` + `.mixWithOthers` and activated/deactivated off the main thread (`Task.detached`) to avoid main-thread hang-risk diagnostics.
-- On `stop()`, the engine stays running through the 2.5s fade-out plus ~3.5s so the `.cathedral` reverb tail decays naturally before pausing the engine and deactivating the session.
-- `DroneAudioEngine` observes `interruptionNotification`, `mediaServicesWereResetNotification`, and `.AVAudioEngineConfigurationChange` to recover gracefully during background sessions or audio route changes.
-
-### 4. Signal Chain & Cello Timbre
-1. 3 detuned PolyBLEP sawtooth oscillators with subtle organic vibrato (~4.9 Hz) and slow drift + fundamental sine warmth + bandpass-filtered bow rosin noise (`CelloDroneDSP`).
-2. Cello wooden body acoustic formant bank: A0 (~98 Hz), B1 (~195 Hz), throat (~480 Hz), bridge (~1.18 kHz), natural wood low-pass (~3.6 kHz), DC blocker (14 Hz).
-3. User 24 dB/oct `CascadedLowPassFilter` (80 Hz – 12 kHz logarithmic).
-4. Quadrature `StereoChorus` (level 0–100%, speed 0.05–3.00 Hz logarithmic).
-5. Squared-cosine 2.5s fade envelope, perceptual volume curve (`v^2`), `tanh` soft limiter.
-6. `AVAudioUnitReverb` (`.cathedral` preset, `wetDryMix` 0–100%) -> `mainMixerNode`.
-
-### 5. State Persistence
-- `DroneState` persists all 7 controls (`note`, `octave`, `volume`, `lowPassNormalized`, `reverbLevel`, `chorusLevel`, `chorusSpeedNormalized`) via `DroneStateStore` (`UserDefaults`, key `net.kristopherjohnson.droner.savedState.v1`).
-- Changes are debounced (~150 ms) during slider drags and flushed immediately via `saveState()` on `scenePhase` `.inactive`/`.background` (`DronerApp.swift`) and `UIApplication.willTerminateNotification`.
-- On launch, controls are restored and clamped to valid bounds while playback starts stopped. Note that Swift property observers (`didSet`) do not run in `init`, so `syncAllParameters()` must be called explicitly after restoring properties.
-- Always inject an isolated `UserDefaults(suiteName:)` into `DroneStateStore` in unit tests so tests never touch `.standard`.
-
-### 6. Editing `droner-ios/Droner.xcodeproj/project.pbxproj`
-This project does not use XcodeGen or SwiftPM manifests; `project.pbxproj` is maintained directly. When adding a new `.swift` file:
-1. Add a `PBXFileReference` entry (unique 24-hex ID, continuing `F1...` for app files or `F2...` for test files).
-2. Add a `PBXBuildFile` entry (`B1...` / `B2...`) referencing that file ref.
-3. Add the file ref to the appropriate `PBXGroup` `children` list.
-4. Add the build file to the target's `PBXSourcesBuildPhase` `files` list.
-5. Run `plutil -lint droner-ios/Droner.xcodeproj/project.pbxproj` and `xcodebuild test` to verify.
-
-## Android App (`droner-android/`)
-
-`droner-android/` is a standalone Gradle / Jetpack Compose (Material 3) port with identical feature parity, application ID (`net.kristopherjohnson.droner`), dark obsidian/amber UI, background playback, and state persistence:
-
-- **Targets**: `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`, AGP `8.6.1`, Kotlin `2.0.21`, Java 17.
-- **DSP & Audio**: `app/src/main/java/net/kristopherjohnson/droner/audio/`
-  - `AtomicDroneParameters.kt`: lock-free `AtomicBoolean`/`AtomicInteger` bridge + `ParameterMapping`.
-  - `BiquadFilter.kt`, `StereoChorus.kt`, `StereoReverb.kt`, `CelloDroneDSP.kt`: zero-allocation bowed-cello DSP + stereo cathedral Freeverb/Schroeder-Moorer algorithmic reverb (avoiding inconsistent OEM `PresetReverb` effects).
-  - `DroneAudioEngine.kt` & `DroneForegroundService.kt`: dedicated `THREAD_PRIORITY_URGENT_AUDIO` thread driving low-latency stereo `ENCODING_PCM_FLOAT` `AudioTrack`, `AudioFocusRequest` handling, and a `mediaPlayback` foreground service (`R.drawable.ic_drone_notification`) with Stop action and `onTaskRemoved` state flush.
-- **Persistence**: `DroneState.kt` (`SharedPreferencesDroneStateStore` under `net.kristopherjohnson.droner.savedState.v1`, debounced 150 ms during drags and flushed synchronously on `onPause`/`onStop`/`onTaskRemoved`).
-- **UI**: `ui/DronerScreen.kt`, `ui/components/` (`TransportControlsCard`, `PitchControlCard`, `ParameterSliderRow`), `ui/theme/DronerTheme.kt` — single-column on phones, two-column console at `maxWidth >= 700.dp`.
-- **Tests**: `app/src/test/java/net/kristopherjohnson/droner/` (`MusicalPitchTest`, `CelloDroneDSPTest`, `DroneStatePersistenceTest`) using JUnit 4 with camelCase test method names.
-
+- **Custom algorithmic reverb**: Uses `StereoReverb.kt` (8 damped comb filters + 4 all-pass diffusers per channel, sample-rate scaled) inside `CelloDroneDSP` rather than Android's OEM-inconsistent `PresetReverb`/`EnvironmentalReverb`. Keep `StereoReverb` post-envelope so the 3.5s tail decays naturally after `stop()`, and flush subnormals in feedback loops.
+- **Audio thread & focus**: `AndroidAudioTrackBackend` runs a dedicated `THREAD_PRIORITY_URGENT_AUDIO` thread writing interleaved stereo `ENCODING_PCM_FLOAT` buffers (`PERFORMANCE_MODE_LOW_LATENCY`) with zero per-sample allocations (avoid returning `Pair` from `StereoChorus`/`StereoReverb`). Request/abandon `AudioFocusRequest` (`AUDIOFOCUS_GAIN`), pausing on transient loss, ducking on transient duck, and stopping on permanent loss.
+- **Background foreground service**: `DroneForegroundService` declares `android:foregroundServiceType="mediaPlayback"` with `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_MEDIA_PLAYBACK` permissions, and calls `ServiceCompat.startForeground` with a valid non-zero `smallIconResId` (`R.drawable.ic_drone_notification`). Never override `final` `Service.startForeground`/`stopForeground`. Request `POST_NOTIFICATIONS` on API 33+ without blocking playback if denied.
+- **Persistence**: `SharedPreferencesDroneStateStore` (`net.kristopherjohnson.droner.savedState.v1`) uses `.apply()` for debounced updates and synchronous `.commit()` via `saveStateSync()` in `MainActivity.onPause()`/`onStop()` and `DroneForegroundService.onTaskRemoved()`/`onDestroy()`. Inject `DroneStateStore` and `DroneAudioBackend` in JVM tests so unit tests run without Android framework dependencies.
+- **Code & test style**: Always import types (no inline FQCNs) and use `camelCase` for JUnit test method names (no backtick names with spaces).
